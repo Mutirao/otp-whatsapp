@@ -33,6 +33,10 @@ troca('# If enabled, users need to confirm their phone number before signing in.
 troca('template = "Your code is {{ .Code }}"\n# Controls the minimum amount of time that must pass before sending another sms otp.\nmax_frequency = "5s"',
       'template = "Seu código: {{ .Code }}"\n# Controls the minimum amount of time that must pass before sending another sms otp.\nmax_frequency = "2s"')
 
+# CAPTCHA nativo do Auth (Turnstile), com a secreta de TESTE que sempre passa.
+troca('# [auth.captcha]\n# enabled = true\n# provider = "hcaptcha"\n# secret = ""\n',
+      '[auth.captcha]\nenabled = true\nprovider = "turnstile"\n# Chaves de TESTE do Cloudflare: 1x...AA sempre passa; 2x...AA sempre falha.\nsecret = "1x0000000000000000000000000000000AA"\n')
+
 # Gancho Send SMS apontando para a ponte local (porta 8090 do host).
 troca('# This hook runs before a new user is created',
       '[auth.hook.send_sms]\nenabled = true\nuri = "http://localhost:8090/gancho/send-sms"\n'

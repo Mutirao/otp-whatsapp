@@ -17,6 +17,9 @@ Casos:
      (num login novo) trazem o e-mail novo e o mesmo sub. INFO: uma sessão do Dex aberta
      antes da troca continua com o e-mail antigo até acabar;
   6. o código nunca aparece no log da ponte; o telefone aparece mascarado.
+  7. CAPTCHA nativo do Auth (Turnstile, chaves de TESTE do Cloudflare): sem token o
+     Auth recusa; com a secreta que sempre falha (2x...AA), o Auth recusa, a tela avisa
+     e nenhum código sai. O teste volta à secreta que passa (1x...AA).
 
 Pré-requisitos: Supabase local (T2B_DIR/supa), ponte e mock no ar (sobe_ponte.sh),
 worktree do site com `npm ci`. O teste sobe e derruba o `astro dev` (porta 4331) e o
@@ -48,6 +51,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, str(Path(__file__).parent))
+import auth_local  # noqa: E402
+
 T2B_DIR = Path(os.environ.get("T2B_DIR", "/home/lucas/.hermes/cache/scratch/t2b"))
 SITE_DIR = Path(
     os.environ.get(
@@ -60,6 +66,9 @@ AUTH = API + "/auth/v1"
 ANON = {"apikey": K["ANON_KEY"]}
 ADM = {"apikey": K["SERVICE_ROLE_KEY"], "Authorization": "Bearer " + K["SERVICE_ROLE_KEY"]}
 MOCK = "http://127.0.0.1:8091"
+TURNSTILE_PASSA = "1x0000000000000000000000000000000AA"
+TURNSTILE_FALHA = "2x0000000000000000000000000000000AA"
+TOKEN_TESTE = "XXXX.DUMMY.TOKEN.XXXX"
 MAILPIT = "http://127.0.0.1:54834"
 SITE = "http://localhost:4331"
 DEX = "http://127.0.0.1:5570/dex"
@@ -329,6 +338,35 @@ def espera_callback(page, visitas: list[str], caminho: str, segundos: int = 20) 
     return None
 
 
+def espera_turnstile(page, form: str, segundos: int = 60) -> None:
+    """Espera o widget do Turnstile (sitekey de teste) pôr o token no formulário."""
+    try:
+        page.wait_for_function(
+            """(f) => { const i = document.querySelector(f + ' input[name="cf-turnstile-response"]');
+                       return !!i && i.value.length > 0; }""",
+            arg=form,
+            timeout=segundos * 1000,
+        )
+    except Exception:
+        page.screenshot(path=str(T2B_DIR / "turnstile-falhou.png"))
+        print("(sem token do Turnstile; tela em turnstile-falhou.png; url=" + page.url + ")", flush=True)
+        raise
+
+
+def otp_api(numero: str, token: str | None) -> httpx.Response:
+    corpo = {"phone": numero, "channel": "sms", "create_user": True}
+    if token is not None:
+        corpo["gotrue_meta_security"] = {"captcha_token": token}
+    return web.post(AUTH + "/otp", headers=ANON, json=corpo)
+
+
+def recria_auth(secreta: str) -> None:
+    """Recria o Auth com outra secreta do Turnstile e sobe a ponte de novo (ela usa a rede do Auth)."""
+    auth_local.recria({"GOTRUE_SECURITY_CAPTCHA_SECRET": secreta}, API, K["ANON_KEY"])
+    subprocess.run(["bash", str(Path(__file__).with_name("sobe_ponte.sh")), "start"], check=True,
+                   capture_output=True)
+
+
 def entra_celular(page, numero: str, codigo_errado: str | None = None) -> tuple[str, bool]:
     """Na tela /entrar: digita o celular (com máscara), lê o código no mock e entra.
     Devolve (código, aviso de erro apareceu para o código errado)."""
@@ -336,6 +374,7 @@ def entra_celular(page, numero: str, codigo_errado: str | None = None) -> tuple[
     antes = len(mensagens(numero))
     nacional = numero[2:]
     page.fill("#celular", f"({nacional[:2]}) {nacional[2:7]}-{nacional[7:]}")
+    espera_turnstile(page, "form[data-etapa=celular]")
     page.click("button[name=acao][value=enviar]")
     page.wait_for_selector("form[data-etapa=codigo]")
     codigo = espera_codigo(numero, antes)
@@ -557,16 +596,48 @@ def main() -> int:
                 f"email={c.get('email')}; sub igual={c.get('sub') == sub_a}",
             )
             ctx.close()
+
+            # ---- 6. log da ponte ----
+            log = subprocess.run(["docker", "logs", "t2b-ponte"], capture_output=True, text=True).stdout
+            vazou = [x for x in codigos_vistos if x in log]
+            ok(
+                not vazou and tel_a not in log and f"***{tel_a[-4:]}" in log,
+                "6. o log da ponte não tem o código e mostra o telefone mascarado",
+                f"códigos vistos={len(codigos_vistos)}; algum no log={bool(vazou)}; mascarado=***{tel_a[-4:]} presente",
+            )
+
+            # ---- 7. CAPTCHA (Turnstile, chaves de teste do Cloudflare) ----
+            tel_c = celular_ficticio()
+            sem = otp_api(tel_c, None)
+            com = otp_api(tel_c, TOKEN_TESTE)
+            ok(
+                sem.status_code == 400 and sem.json().get("error_code") == "captcha_failed" and com.status_code == 200,
+                "7a. com a secreta que passa: sem token o Auth recusa; com o token de teste envia",
+                f"sem token={sem.status_code} {sem.json().get('error_code')}; com token={com.status_code}",
+            )
+            recria_auth(TURNSTILE_FALHA)
+            try:
+                tel_d = celular_ficticio()
+                r = otp_api(tel_d, TOKEN_TESTE)
+                ctx, page, vis = novo_contexto(browser)
+                page.goto(SITE + "/entrar")
+                nacional = tel_d[2:]
+                page.fill("#celular", f"({nacional[:2]}) {nacional[2:7]}-{nacional[7:]}")
+                espera_turnstile(page, "form[data-etapa=celular]")
+                page.click("button[name=acao][value=enviar]")
+                page.wait_for_load_state("load")
+                erro = page.inner_text("[data-erro]") if page.locator("[data-erro]").count() else ""
+                ctx.close()
+                ok(
+                    r.status_code == 400 and r.json().get("error_code") == "captcha_failed"
+                    and "robô" in erro and not mensagens(tel_d),
+                    "7b. com a secreta que sempre falha: o Auth recusa e a tela avisa, sem código enviado",
+                    f"/otp={r.status_code} {r.json().get('error_code')}; tela={erro!r}; mensagens no mock={len(mensagens(tel_d))}",
+                )
+            finally:
+                recria_auth(TURNSTILE_PASSA)
             browser.close()
 
-        # ---- 6. log da ponte ----
-        log = subprocess.run(["docker", "logs", "t2b-ponte"], capture_output=True, text=True).stdout
-        vazou = [x for x in codigos_vistos if x in log]
-        ok(
-            not vazou and tel_a not in log and f"***{tel_a[-4:]}" in log,
-            "6. o log da ponte não tem o código e mostra o telefone mascarado",
-            f"códigos vistos={len(codigos_vistos)}; algum no log={bool(vazou)}; mascarado=***{tel_a[-4:]} presente",
-        )
     finally:
         if dex:
             dex.fecha()

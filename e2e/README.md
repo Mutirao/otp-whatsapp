@@ -39,10 +39,17 @@ Pasta de rascunho: `T2B_DIR` (padrão `~/.hermes/cache/scratch/t2b`).
    uv run -q --with playwright --with httpx python <repo>/e2e/teste_login_celular.py
    ```
    O teste sobe e derruba o `astro dev` (4331), o Dex (`t2b-dex`, 5570) e o
-   callback dos apps (5599).
+   callback dos apps (5599). O caso 7 recria o container do Auth com outra secreta
+   do Turnstile (`auth_local.py`) e sobe a ponte de novo. Precisa de internet: o
+   Auth confere o token no Cloudflare.
 6. Limpeza: `bash sobe_ponte.sh stop` e `supabase stop --no-backup`.
 
 ## Achados
+
+- CAPTCHA no gotrue v2.197: `GOTRUE_SECURITY_CAPTCHA_ENABLED`, `GOTRUE_SECURITY_CAPTCHA_PROVIDER=turnstile`,
+  `GOTRUE_SECURITY_CAPTCHA_SECRET` (e `GOTRUE_SECURITY_CAPTCHA_TIMEOUT`, padrão 10s). Vale para `/otp`,
+  `/signup`, `/recover`, `/resend`, `/magiclink` e `/token?grant_type=password`; não vale para `/verify`
+  nem para `refresh_token`/`pkce`. Sem token: `400 captcha_failed`.
 
 - O gotrue v2.197 só lê o corpo da resposta do gancho com HTTP 200 ou 202. A ponte
   responde recusas com 200 e `{"error":{"http_code":429,"message":...}}`. O Auth
