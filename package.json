@@ -1,0 +1,15 @@
+{
+  "name": "otp-whatsapp",
+  "version": "0.1.0",
+  "description": "Ponte entre o gancho Send SMS do Supabase Auth e a Evolution API (WhatsApp)",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}
